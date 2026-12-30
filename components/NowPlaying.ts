@@ -1,8 +1,4 @@
-import React from "react";
-import ReadmeImg from "./ReadmeImg";
-import Text from "./Text";
-
-export interface Props {
+export interface NowPlayingProps {
   cover?: string;
   track: string;
   artist: string;
@@ -11,18 +7,24 @@ export interface Props {
   isPlaying: boolean;
 }
 
-export const Player: React.FC<Props> = ({
-  cover,
-  track,
-  artist,
-  progress,
-  duration,
-  isPlaying,
-}) => {
-  return (
-    <ReadmeImg width="256" height="64">
-      <style>
-        {`
+const FONT_FAMILY =
+  "-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji";
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function textStyle(color: string, weight: number): string {
+  return `white-space:pre;font-size:14px;line-height:1.5;font-family:${FONT_FAMILY};color:${color};font-weight:${weight}`;
+}
+
+function playerStyles(durationMs: number, progressMs: number): string {
+  return `
             .paused { 
               animation-play-state: paused !important;
               background: #e1e4e8 !important;
@@ -60,8 +62,8 @@ export const Player: React.FC<Props> = ({
               height: 6px;
               transform-origin: left center;
               background-color: #24292e;
-              animation: progress ${duration}ms linear;
-              animation-delay: -${progress}ms;
+              animation: progress ${durationMs}ms linear;
+              animation-delay: -${progressMs}ms;
             }
             
             .progress-bar,
@@ -123,40 +125,50 @@ export const Player: React.FC<Props> = ({
                 transform: scaleX(1)
               }
             }
-        `}
-      </style>
-      <div
-        className={isPlaying ? "disabled" : ""}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          paddingTop: 8,
-          paddingLeft: 4,
-        }}
-      >
-        <img id="cover" src={cover ?? null} width="48" height="48" />
-        <div
-          style={{
-            display: "flex",
-            flex: 1,
-            flexDirection: "column",
-            marginTop: -4,
-            marginLeft: 8,
-          }}
-        >
-          <Text id="track" weight="bold">
-            {`${track ?? ""} `.trim()}
-          </Text>
-          <Text id="artist" color={!track ? "gray" : undefined}>
-            {artist || "Nothing playing..."}
-          </Text>
-          {track && (
-            <div className="progress-bar">
-              <div id="progress" className={!isPlaying ? "paused" : ""} />
-            </div>
-          )}
-        </div>
-      </div>
-    </ReadmeImg>
-  );
-};
+        `;
+}
+
+/**
+ * Renders the 256x64 "Now Playing" SVG embedded in the GitHub profile README.
+ * Plain string templating keeps the function dependency-free (no React
+ * runtime needed inside the serverless function).
+ */
+export function renderNowPlaying({
+  cover,
+  track,
+  artist,
+  progress,
+  duration,
+  isPlaying,
+}: NowPlayingProps): string {
+  const durationMs = Math.max(0, Math.round(Number(duration) || 0));
+  const progressMs = Math.max(0, Math.round(Number(progress) || 0));
+  const hasTrack = track.length > 0;
+
+  const coverImg = cover
+    ? `<img id="cover" src="${escapeHtml(cover)}" width="48" height="48" alt=""/>`
+    : `<img id="cover" width="48" height="48" alt=""/>`;
+
+  const trackText = escapeHtml(track);
+  const artistText = escapeHtml(artist || "Nothing playing...");
+
+  const containerClass = isPlaying ? "disabled" : "";
+  const progressClass = isPlaying ? "" : "paused";
+
+  return `<svg fill="none" width="256" height="64" viewBox="0 0 256 64" xmlns="http://www.w3.org/2000/svg"><foreignObject width="256" height="64"><div xmlns="http://www.w3.org/1999/xhtml"><style>
+              * {
+                margin: 0;
+                box-sizing: border-box;
+              }
+            </style><style>${playerStyles(durationMs, progressMs)}</style><div class="${containerClass}" style="display:flex;align-items:center;padding-top:8px;padding-left:4px">${coverImg}<div style="display:flex;flex:1;flex-direction:column;margin-top:-4px;margin-left:8px"><p style="${textStyle(
+    "#24292e",
+    600
+  )}" id="track">${trackText}</p><p style="${textStyle(
+    hasTrack ? "#24292e" : "#586069",
+    400
+  )}" id="artist">${artistText}</p>${
+    hasTrack
+      ? `<div class="progress-bar"><div id="progress" class="${progressClass}"></div></div>`
+      : ""
+  }</div></div></div></foreignObject></svg>`;
+}

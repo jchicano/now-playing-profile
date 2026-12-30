@@ -1,44 +1,80 @@
-import { NowRequest, NowResponse } from "@vercel/node";
-import { renderToString } from "react-dom/server";
-import { decode } from "querystring";
-import { Player } from "../components/NowPlaying";
-import { nowPlaying } from "../utils/spotify";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { renderNowPlaying } from "../components/NowPlaying";
+import { getNowPlaying, type TrackInfo } from "../utils/spotify";
 
-export default async function (req: NowRequest, res: NowResponse) {
-  const {
-    item = {},
-    is_playing: isPlaying = false,
-    progress_ms: progress = 0,
-  } = await nowPlaying();
+const COVER_TIMEOUT_MS = 8000;
 
-  const params = decode(req.url.split("?")[1]) as any;
-
-  if (params && typeof params.open !== "undefined") {
-    if (item && item.external_urls) {
-      res.writeHead(302, {
-        Location: item.external_urls.spotify,
-      });
-      return res.end();
+/**
+ * Spotify cover art is fetched server-side and inlined as a data URI so the
+ * SVG is self-contained (GitHub's image proxy cannot rely on external images
+ * inside an <img>-rendered SVG).
+ */
+async function fetchCoverAsDataUrl(url: string): Promise<string | undefined> {
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(COVER_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      console.error(`[now-playing] Cover request failed (${response.status})`);
+      return undefined;
     }
-    return res.status(200).end();
+    const contentType =
+      response.headers.get("content-type")?.split(";")[0]?.trim() ||
+      "image/jpeg";
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return `data:${contentType};base64,${bytes.toString("base64")}`;
+  } catch (error) {
+    console.error("[now-playing] Could not fetch cover art:", error);
+    return undefined;
+  }
+}
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const shouldOpen = url.searchParams.has("open");
+
+  let current: TrackInfo | null = null;
+  try {
+    current = await getNowPlaying();
+  } catch (error) {
+    // Never break the profile README: log the real cause in the Vercel
+    // function logs and fall back to the "Nothing playing..." state.
+    console.error("[now-playing] Could not read Spotify playback:", error);
   }
 
-  res.setHeader("Content-Type", "image/svg+xml");
-  res.setHeader("Cache-Control", "s-maxage=1, stale-while-revalidate");
-
-  const { duration_ms: duration, name: track } = item;
-  const { images = [] } = item.album || {};
-
-  const cover = images[images.length - 1]?.url;
-  let coverImg = null;
-  if (cover) {
-    const buff = await (await fetch(cover)).arrayBuffer();
-    coverImg = `data:image/jpeg;base64,${Buffer.from(buff).toString("base64")}`;
+  if (shouldOpen) {
+    if (current?.url) {
+      res.statusCode = 302;
+      res.setHeader("Location", current.url);
+      res.setHeader("Cache-Control", "no-store");
+      res.end();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.end();
+    return;
   }
 
-  const artist = (item.artists || []).map(({ name }) => name).join(", ");
-  const text = renderToString(
-    Player({ cover: coverImg, artist, track, isPlaying, progress, duration })
-  );
-  return res.status(200).send(text);
+  const cover = current?.coverUrl
+    ? await fetchCoverAsDataUrl(current.coverUrl)
+    : undefined;
+
+  const svg = renderNowPlaying({
+    cover,
+    track: current?.track ?? "",
+    artist: current?.artist ?? "",
+    isPlaying: current?.isPlaying ?? false,
+    progress: current?.progress ?? 0,
+    duration: current?.duration ?? 0,
+  });
+
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, s-maxage=1, stale-while-revalidate=30");
+  res.end(svg);
 }
